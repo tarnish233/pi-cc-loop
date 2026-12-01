@@ -14,6 +14,7 @@ const SHARED = {
 	"log-tail.ts": SIBLINGS,
 	"observation-link.ts": SIBLINGS,
 	"terminal-outbox.ts": SIBLINGS,
+	"reload-handoff.ts": SIBLINGS,
 	"plugin-settings.ts": SIBLINGS,
 	"scripts/host-paths.mjs": SIBLINGS,
 	"scripts/typecheck.mjs": SIBLINGS,

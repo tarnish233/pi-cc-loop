@@ -141,6 +141,18 @@ test('new activities never recycle retired identities in the same runtime', t =>
   assert.equal(h.ownership.owner(first), undefined);
 });
 
+test('reload transfers live and retired identities without old disposal clearing them', t => {
+  const old = fixture(t), retired = old.begin('retired'); old.ownership.cancelPending(old.run);
+  const live = old.begin('kept'); old.bind('kept');
+  const state = old.ownership.takeForReload();
+  old.ownership.dispose();
+  const next = fixture(t); next.ownership.restore(state);
+  assert.equal(next.ownership.owner(live).prompt, 'kept');
+  assert.equal(next.ownership.owner(retired), undefined);
+  assert.notEqual(next.begin('new'), retired, 'a candidate from before reload is still not reusable');
+  assert.notEqual(next.run.activityId, live);
+});
+
 test('fixed-cron tick bindings never select a same-prompt self-paced activity', t => {
   const h = fixture(t), chain = { id: 'self-paced', prompt: 'shared task' };
   h.chains.set(chain.id, chain); h.ownership.forChain(chain);

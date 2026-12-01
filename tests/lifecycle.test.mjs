@@ -22,6 +22,7 @@ import {
 
 const LOOP_SENTINEL = "<<loop.md>>";
 const { LOOP_FILE_MAX_BYTES, readLoopFile } = await loadModule("loopfile.ts");
+const { withinReload } = await loadModule("reload-handoff.ts");
 
 const rawWakeup = (h, args) => h.tools.get("schedule_wakeup").execute("c", args, undefined, undefined, h.ctx);
 /** Call the tool the way the model does, with the now-required reason. */
@@ -118,19 +119,92 @@ test("a turn that ends normally does not cancel anything", async () => {
 
 // ---------------------------------------------------------------- restore
 
-test("/reload keeps a pending self-paced wakeup", async () => {
+async function reload(h) {
+	const next = await withinReload(h.ctx.sessionManager, async () => {
+		await h.handlers.get("session_shutdown")({ reason: "reload" }, h.ctx);
+		const next = makeHarness(h.ctx.cwd);
+		next.ctx.sessionManager = h.ctx.sessionManager;
+		await start(next, { reason: "reload" });
+		return next;
+	});
+	await new Promise(resolve => setImmediate(resolve));
+	return next;
+}
+
+test("/reload keeps future wakeup and cron IDs and their exact schedule", async (t) => {
 	const h = await start(makeHarness());
 	const chain = await startSelfPaced(h, "watch CI", 1200);
-	const scheduledFor = h.scheduler().get(chain.id).scheduledFor;
+	const cron = await createCron(h, { cron: "*/5 * * * *", prompt: "watch builds" });
+	const before = h.scheduler().list().map(job => ({ ...job }));
 
-	const h2 = makeHarness(h.ctx.cwd);
-	h2.ctx.sessionManager.getEntries = () => stateEntries(h);
-	await start(h2, { type: "session_start", reason: "reload" });
-
-	const restored = h2.scheduler().get(chain.id);
-	assert.ok(restored, "the chain survived the reload");
-	assert.equal(restored.scheduledFor, scheduledFor, "with the same wakeup time");
+	const h2 = await reload(h);
+	t.after(() => h2.handlers.get("session_shutdown")({ reason: "quit" }, h2.ctx));
+	assert.deepEqual(h2.scheduler().list(), before);
+	assert.ok(h2.scheduler().get(chain.id));
+	assert.ok(h2.scheduler().get(cron.id));
 	assert.ok(!h2.notifications.some((n) => n.message.includes("not restored")));
+});
+
+for (const scanned of [false, true]) test(`/reload fires an overdue ${scanned ? "queued" : "unscanned"} wakeup once`, async (t) => {
+	const h = await start(makeHarness());
+	const chain = await startSelfPaced(h);
+	await runTurn(h);
+	h.state.idle = false;
+	makeDue(h, chain.id);
+	if (scanned) {
+		h.scheduler().tick();
+		assert.equal(h.scheduler().get(chain.id).pending, true);
+		assert.equal(h.scheduler().get(chain.id).scheduledFor, undefined);
+	}
+	const h2 = await reload(h);
+	h2.state.idle = false;
+	h2.scheduler().tick();
+	assert.equal(h2.sent.length, 0, "reloaded due work still waits for idle");
+	h2.state.idle = true;
+	h2.scheduler().tick();
+	h2.scheduler().tick();
+	assert.equal(h2.sent.length, 1);
+	assert.equal(h2.sent[0].message.details.jobId, chain.id);
+	const h3 = await reload(h2);
+	t.after(() => h3.handlers.get("session_shutdown")({ reason: "quit" }, h3.ctx));
+	h3.scheduler().tick();
+	assert.equal(h3.sent.length, 0, "an accepted tick does not become due again");
+});
+
+test("/reload coalesces pending cron fires without losing one-shots or fire caps", async (t) => {
+	const h = await start(makeHarness());
+	const one = await createCron(h, { cron: "5 * * * *", prompt: "one shot", recurring: false });
+	const recurring = await createCron(h, { cron: "*/5 * * * *", prompt: "last fire", maxFires: 2 });
+	h.scheduler().get(recurring.id).fireCount = 1;
+	h.state.idle = false;
+	makeDue(h, one.id); makeDue(h, recurring.id);
+	h.scheduler().tick();
+	assert.ok(h.scheduler().list().every(job => job.pending));
+
+	const h2 = await reload(h);
+	h2.scheduler().tick(); h2.scheduler().tick(); h2.scheduler().tick();
+	assert.deepEqual(h2.sent.map(entry => entry.message.details.jobId).sort(), [one.id, recurring.id].sort());
+	assert.equal(h2.scheduler().size, 0, "both the one-shot and capped recurring job were consumed");
+	const h3 = await reload(h2);
+	t.after(() => h3.handlers.get("session_shutdown")({ reason: "quit" }, h3.ctx));
+	h3.scheduler().tick();
+	assert.deepEqual(h3.sent, []);
+});
+
+test("/reload never re-arms a removed Loop and hands off its unsent outcome once", async (t) => {
+	const h = await start(makeHarness());
+	const chain = await startSelfPaced(h);
+	await runTurn(h);
+	h.state.idle = false;
+	await h.tools.get("cron_delete").execute("c", { id: chain.id }, undefined, undefined, h.ctx);
+	assert.ok(!h.sent.some(entry => entry.message?.customType === "pi-cc-loop-outcome"));
+
+	const h2 = await reload(h);
+	assert.equal(h2.scheduler().size, 0);
+	assert.equal(h2.sent.filter(entry => entry.message?.details.jobId === chain.id).length, 1);
+	const h3 = await reload(h2);
+	t.after(() => h3.handlers.get("session_shutdown")({ reason: "quit" }, h3.ctx));
+	assert.deepEqual(h3.sent, []);
 });
 
 test("resuming a session does not restore a self-paced loop, and says so", async () => {

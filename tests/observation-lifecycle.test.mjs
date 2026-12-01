@@ -292,6 +292,7 @@ test('a detached fixed-cron observation event has no self-paced affinity despite
   const fixed = await h.observe(task, { source: { kind: 'file', stdout: file, from: 'now' }, notify: { output: 'turn' } });
   const cron = await createCron(h, { cron: '*/5 * * * *', prompt: task, recurring: true }); await runTurn(h);
   await h.initial(task); const own = await h.observe(task), armed = await h.wakeup(task); await runTurn(h);
+  h.state.idle = true; // The host is idle before the detached Monitor emits.
   fs.appendFileSync(file, 'READY\n');
   const event = () => h.sent.find(entry => entry.kind === 'custom' && entry.message.customType === 'Monitor' && entry.message.details?.monitorId === fixed.id);
   await until(event);

@@ -17,6 +17,7 @@ for (const name of siblings) {
 		"log-tail.ts",
 		"observation-link.ts",
 		"terminal-outbox.ts",
+		"reload-handoff.ts",
 		"plugin-settings.ts",
 		"scripts/host-paths.mjs",
 		"scripts/typecheck.mjs",

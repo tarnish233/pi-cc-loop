@@ -1,5 +1,10 @@
 # Changelog — pi-cc-loop
 
+## [0.15.0] - 2026-12-01
+
+### Fixed
+- Keep session-only cron and self-paced Loop IDs, due times, pending ticks, observation ownership and unhanded outcomes across same-session `/reload`. Gate dispatch for the entire host reload, even around unrelated extension hooks. Consume state only in the same reload call and let due work fire once when idle, without changing the durable or session-resume policy.
+
 ## [0.14.0] - 2026-11-27
 
 ### Fixed

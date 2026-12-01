@@ -16,6 +16,7 @@ export class TerminalOutbox<Key> {
 		private readonly pi: Pick<ExtensionAPI, "sendMessage">,
 		private readonly isIdle: () => boolean,
 		private readonly onHandoff?: () => void,
+		private readonly canDeliver: () => boolean = () => true,
 	) {}
 
 	get size(): number { return this.pending.size; }
@@ -44,7 +45,7 @@ export class TerminalOutbox<Key> {
 
 	private flushBatch(triggerTurn: boolean, retry?: PendingMessage): boolean {
 		this.cancelWakeRetry();
-		if (this.disposed || this.flushing || !this.pending.size) return false;
+		if (this.disposed || this.flushing || !this.pending.size || !this.canDeliver()) return false;
 		this.flushing = true;
 		let handedOff = false;
 		const queued = [...this.pending];
@@ -99,6 +100,15 @@ export class TerminalOutbox<Key> {
 			this.updateFallback();
 		}, IDLE_FALLBACK_MS);
 		this.timer.unref?.();
+	}
+
+	/** Hand off only facts that Pi has not already accepted. No timer or API is transferred. */
+	takePending(): Array<[Key, TerminalMessage]> {
+		const queued = [...this.pending].map(([key, entry]): [Key, TerminalMessage] => [key, entry.message]);
+		this.cancelWakeRetry();
+		this.pending.clear();
+		this.updateFallback();
+		return queued;
 	}
 
 	dispose(): void {

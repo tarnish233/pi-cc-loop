@@ -41,8 +41,9 @@ import { cleanRuntimeTemps } from "./temp-files.ts";
 import { CC_EMPTY_LOOP_TASK, durableSyncMs, keepaliveSeconds, maxAgeDays, maxAgeMs, RUN_NOW_HINT, scanIntervalMs, timingConfig } from "./cc-loop-policy.ts";
 import { displayPrompt, isLoopFileSentinel, LOOP_FILE_SENTINEL, LoopFileDelivery } from "./loopfile.ts";
 import { loopTaskDetail, loopTaskItem, type ListedSchedule } from "./loop-task-view.ts";
-import { LOOP_STOPPED_CHANNEL, MONITOR_EVENT_TYPE, supportsObservationMonitor } from "./observation-link.ts";
-import { IMPLICIT_ACTIVITY_CONFLICT, ObservationOwnership, type ObservationRun } from "./observation-ownership.ts";
+import { LOOP_OBSERVATION_OWNER_CHANNEL, LOOP_STOPPED_CHANNEL, MONITOR_EVENT_TYPE, supportsObservationMonitor, type ObservationOwnerQuery } from "./observation-link.ts";
+import { IMPLICIT_ACTIVITY_CONFLICT, ObservationOwnership, type ObservationOwnershipState, type ObservationRun } from "./observation-ownership.ts";
+import { afterReload, createReloadHandoff, isReloading, trackReloads } from "./reload-handoff.ts";
 import { TerminalOutbox } from "./terminal-outbox.ts";
 import {
 	CRON_CREATE_DESCRIPTION,
@@ -101,6 +102,14 @@ interface PersistedState {
 	stopped?: string[];
 }
 
+type LoopHandoff = {
+	jobs: LoopJob[];
+	stopped: string[];
+	owners: ObservationOwnershipState;
+	outcomes: ReturnType<TerminalOutbox<number>["takePending"]>;
+};
+const reloadHandoff = createReloadHandoff<LoopHandoff>("loop");
+
 /** Models used to Claude Code may echo the prompt with its `/loop ` prefix. */
 function normalizePrompt(prompt: string): string {
 	return prompt.trim().replace(/^\/loop\s+/i, "").trim();
@@ -147,7 +156,13 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 	let disposed = false;
 	let runtimeGeneration = 0;
 	let settling = false;
-	const createOutcomeOutbox = () => new TerminalOutbox<number>(pi, () => lastCtx?.isIdle() === true);
+	let session: ExtensionContext["sessionManager"] | undefined;
+	let resumeTimer: ReturnType<typeof setImmediate> | undefined;
+	const canDeliver = () => !disposed && !isReloading(session);
+	const isHostIdle = () => {
+		try { return canDeliver() && lastCtx?.isIdle() === true; } catch { return false; }
+	};
+	const createOutcomeOutbox = () => new TerminalOutbox<number>(pi, isHostIdle, undefined, canDeliver);
 	let outcomes = createOutcomeOutbox();
 	let outcomeSequence = 0;
 	/**
@@ -184,7 +199,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		},
 		canDispatch: (job) => {
 			const ctx = lastCtx;
-			if (!ctx) return false;
+			if (!ctx || !canDeliver()) return false;
 			try {
 				if (!ctx.isIdle() || ctx.hasPendingMessages()) return false;
 				return !job.durable || durable?.canDispatch() === true;
@@ -657,7 +672,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 			const guidelines = [loopCommandGuidelines(raw, { monitorAvailable: supportsObservationMonitor(pi) })];
 			const generation = runtimeGeneration;
 			const send = () => {
-				if (disposed || generation !== runtimeGeneration) return;
+				if (!canDeliver() || generation !== runtimeGeneration) return;
 				// The user asking for this loop again is a new loop: the mark that
 				// keeps a late schedule_wakeup from reviving a stopped chain must
 				// not block it.
@@ -1395,8 +1410,17 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		if (ctx.isIdle()) outcomes.flush(true);
 	});
 
+	pi.events.on(LOOP_OBSERVATION_OWNER_CHANNEL, data => {
+		const query = data as ObservationOwnerQuery | undefined;
+		if (disposed || !session || query?.session !== session || typeof query.id !== "string") return;
+		const owner = observationOwnership.owner(query.id);
+		if (owner && (owner.chainId === undefined || scheduler.get(owner.chainId)?.kind === "wakeup")) query.active = true;
+	});
+
 	pi.on("session_start", async (event, ctx) => {
 		lastCtx = ctx;
+		session = ctx.sessionManager;
+		trackReloads(session);
 		// Rebinding a stopped facade must not retain closed delivery resources
 		// or ownership; normal host replacement starts with a fresh factory.
 		if (disposed) {
@@ -1421,7 +1445,9 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		tempCleanupTimer = setInterval(cleanupTemps, TEMP_CLEANUP_MS);
 		tempCleanupTimer.unref?.();
 		durable?.stop();
-		restoreState(ctx, (event as { reason?: string } | undefined)?.reason);
+		const state = event.reason === "reload" ? reloadHandoff.take(ctx.sessionManager) : undefined;
+		if (event.reason !== "reload") reloadHandoff.clear(ctx.sessionManager);
+		restoreState(ctx, state);
 		durable = createDurable(ctx.cwd);
 		try {
 			durable.start();
@@ -1430,14 +1456,37 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 			// this session's ordinary (non-durable) scheduled jobs.
 			notify(ctx, `Durable jobs unavailable: ${error instanceof Error ? error.message : String(error)}`, "warning");
 		}
-		scheduler.start(scanIntervalMs());
+		afterReload(session, () => {
+			if (disposed) return;
+			scheduler.start(scanIntervalMs());
+			if (!outcomes.size) return;
+			resumeTimer = setImmediate(() => {
+				resumeTimer = undefined;
+				if (isHostIdle()) outcomes.flush(true);
+			});
+			resumeTimer.unref?.();
+		});
 	});
 
-	pi.on("session_shutdown", async () => {
+	pi.on("session_shutdown", (event, ctx) => {
+		if (disposed) return;
 		disposed = true;
 		runtimeGeneration++;
+		scheduler.stop();
+		if (resumeTimer) clearImmediate(resumeTimer);
+		resumeTimer = undefined;
 		if (tempCleanupTimer) clearInterval(tempCleanupTimer);
 		tempCleanupTimer = undefined;
+		if (event.reason === "reload") {
+			// The disk snapshot strips pending/awaiting flags for cross-process
+			// resume. Keep those flags and the existing due times on hot reload.
+			reloadHandoff.save(ctx.sessionManager, {
+				jobs: scheduler.list().filter((job) => !job.durable).map((job) => ({ ...job })),
+				stopped: [...stoppedPrompts],
+				owners: observationOwnership.takeForReload(),
+				outcomes: outcomes.takePending(),
+			});
+		} else reloadHandoff.clear(ctx.sessionManager);
 		outcomes.dispose();
 		observationOwnership.dispose();
 		currentRun = {};
@@ -1452,7 +1501,6 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		} catch {
 			// the context may already be invalid
 		}
-		scheduler.stop();
 		durable?.stop();
 		durable = undefined;
 		scheduler.clear(false);
@@ -1461,20 +1509,19 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 
 	// -------------------------------------------------------------- restoring
 
-	/**
-	 * Restore the session's jobs from its last state entry, following Claude
-	 * Code's resume rules: "restores the tasks scheduled with CronCreate,
-	 * except recurring tasks that have expired and one-shot tasks whose
-	 * scheduled time has passed. A self-paced /loop isn't restored". A restored
-	 * recurring job does not catch up on missed runs.
-	 *
-	 * `/reload` is different: the process keeps running, so a self-paced
-	 * wakeup that is still in the future is kept (Claude Code re-arms a pending
-	 * wakeup when its process restarts in time).
-	 */
-	function restoreState(ctx: ExtensionContext, reason: string | undefined): void {
+	/** Hot reload restores the live queue; cross-process resume uses cron-only rules. */
+	function restoreState(ctx: ExtensionContext, handoff?: LoopHandoff): void {
 		scheduler.clear(false);
+		stoppedPrompts.clear();
 		lastPersistedSignature = "";
+		if (handoff) {
+			for (const prompt of handoff.stopped) rememberStopped(prompt);
+			for (const job of handoff.jobs) scheduler.restore(job);
+			observationOwnership.restore(handoff.owners);
+			for (const [, message] of handoff.outcomes) outcomes.enqueue(++outcomeSequence, message, false);
+			scheduler.refresh();
+			return;
+		}
 
 		const entries = ctx.sessionManager.getEntries();
 		let data: PersistedState | undefined;
@@ -1500,11 +1547,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 			if (saved.durable) continue;
 			const job = storedJob(saved);
 			if (job.kind === "wakeup") {
-				if (reason === "reload" && job.scheduledFor !== undefined && job.scheduledFor > now) {
-					scheduler.restore(job);
-				} else {
-					droppedChains++;
-				}
+				droppedChains++;
 				continue;
 			}
 			if (!job.recurring) {

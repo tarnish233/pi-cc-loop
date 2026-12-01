@@ -196,7 +196,7 @@ When the user's request is approximate, pick a minute that is NOT 0 or 30:
 Only use minute 0 or 30 when the user names that exact time and clearly means it ("at 9:00 sharp", "at half past").
 
 ## Durability
-By default (durable: false) the job belongs to this Pi session: it is restored if the session is resumed and gone otherwise. Pass durable: true to write it to .pi/scheduled_tasks.json so it survives restarts; one Pi session per project runs the durable jobs. Only use durable: true when the user explicitly asks for the task to persist ("keep doing this every day", "set this up permanently").
+By default (durable: false) the job belongs to this Pi session: /reload keeps its schedule, and resuming the session restores eligible cron jobs. Pass durable: true to write it to .pi/scheduled_tasks.json so it survives restarts; one Pi session per project runs the durable jobs. Only use durable: true when the user explicitly asks for the task to persist ("keep doing this every day", "set this up permanently").
 
 ## Not for live watching
 cron_create re-runs a prompt at fixed wall-clock intervals. To watch an existing file, external job status or WebSocket and be told when something changes, use the observation-only Monitor tool when available \u2014 it streams events; cron polls on a schedule. Submit business background work through a native external runner, not Monitor. Stopping a loop or its observation does not cancel the external job.

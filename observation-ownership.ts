@@ -17,6 +17,7 @@ export interface ObservationRun {
 export interface ObservationOwner { readonly prompt: string; readonly chainId?: string }
 type Chain = { id: string; prompt: string };
 type Activity = { prompt: string; chainId?: string; observed?: boolean };
+export type ObservationOwnershipState = { activities: Map<string, Activity>; issued: Set<string> };
 interface OwnershipOptions {
 	run(): ObservationRun;
 	createId(): string;
@@ -30,9 +31,9 @@ const STOPPED_BINDING = "The /loop this observation belongs to was stopped. Do n
 export const IMPLICIT_ACTIVITY_CONFLICT = "This turn already started a different self-paced Loop. Reuse its exact prompt or start the other Loop separately.";
 
 export class ObservationOwnership {
-	private readonly activities = new Map<string, Activity>();
+	private activities = new Map<string, Activity>();
 	/** Do not recycle a retired identity while old events can still exist. */
-	private readonly issued = new Set<string>();
+	private issued = new Set<string>();
 	private readonly unsubscribe: () => void;
 	private disposed = false;
 
@@ -157,6 +158,19 @@ export class ObservationOwnership {
 	settle(run: ObservationRun): void {
 		const id = run.activityId, owner = id ? this.activities.get(id) : undefined;
 		if (id && owner && !owner.chainId && !owner.observed) this.activities.delete(id);
+	}
+
+	/** Move the one-use state after freezing this runtime. dispose() must not clear it. */
+	takeForReload(): ObservationOwnershipState {
+		const state = { activities: this.activities, issued: this.issued };
+		this.activities = new Map();
+		this.issued = new Set();
+		return state;
+	}
+
+	restore(state: ObservationOwnershipState): void {
+		this.activities = state.activities;
+		this.issued = state.issued;
 	}
 
 	dispose(): void {

@@ -1,10 +1,11 @@
 /** Private wire contract: optional cooperation, independent installations. */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export const OBSERVATION_LINK_VERSION = 1;
 export const MONITOR_CAPABILITY_CHANNEL = "pi-cc:monitor:observation-link";
 export const LOOP_OBSERVATION_BIND_CHANNEL = "loop:bind-observation";
 export const LOOP_OBSERVATION_ADOPT_CHANNEL = "loop:adopt-observations";
+export const LOOP_OBSERVATION_OWNER_CHANNEL = "loop:check-observation-owner";
 export const LOOP_STOPPED_CHANNEL = "loop:stopped";
 export const MONITOR_EVENT_TYPE = "Monitor";
 
@@ -18,6 +19,14 @@ export interface ObservationBinding {
 }
 
 type Bus = Pick<ExtensionAPI, "events">;
+export type ObservationOwnerQuery = { session: ExtensionContext["sessionManager"]; id: string; active?: true };
+
+/** A surviving Monitor never infers a Loop owner from its task text. */
+export function hasObservationOwner(pi: Bus, session: ObservationOwnerQuery["session"], id: string): boolean {
+	const query: ObservationOwnerQuery = { session, id };
+	pi.events.emit(LOOP_OBSERVATION_OWNER_CHANNEL, query);
+	return query.active === true;
+}
 type Probe = { version: number; acceptedVersion?: number };
 
 export function advertiseObservationMonitor(pi: Bus): () => void {
