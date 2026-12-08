@@ -973,22 +973,18 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 			lastCtx = ctx;
 			const jobs = listJobs();
 			const values = jobs.map(jobValue);
-			if (!jobs.length) {
-				return {
-					content: [{ type: "text" as const, text: "No scheduled jobs." }],
-					details: { jobs: values },
-					structuredContent: { jobs: values },
-				};
-			}
-			const text = jobs
-				.map((job) => {
-					const prompt = truncate(displayPrompt(job.prompt), 80);
-					if (job.kind === "cron") {
-						return `${job.id}  cron ${job.cron}  ${humanSchedule(job.cron ?? "")}  recurring=${job.recurring}  next ${formatClock(job.nextFireAt)}${job.durable ? "  durable" : ""}${foreignNote(job)}  ${prompt}`;
-					}
-					return `${job.id}  self-paced  next ${job.scheduledFor ? formatClock(job.scheduledFor) : "unscheduled"}  ${prompt}`;
-				})
-				.join("\n");
+			const durableCount = jobs.filter((job) => job.durable).length;
+			const summary = jobs.length
+				? `Scheduled jobs: ${jobs.length} (session-only: ${jobs.length - durableCount}, durable: ${durableCount})`
+				: "Session-only jobs: 0\nDurable jobs: 0";
+			const rows = jobs.map((job) => {
+				const prompt = truncate(displayPrompt(job.prompt), 80);
+				if (job.kind === "cron") {
+					return `${job.id}  cron ${job.cron}  ${humanSchedule(job.cron ?? "")}  recurring=${job.recurring}  next ${formatClock(job.nextFireAt)}${job.durable ? "  durable" : ""}${foreignNote(job)}  ${prompt}`;
+				}
+				return `${job.id}  self-paced  next ${job.scheduledFor ? formatClock(job.scheduledFor) : "unscheduled"}  ${prompt}`;
+			});
+			const text = [summary, ...rows].join("\n");
 			return {
 				content: [{ type: "text" as const, text }],
 				details: { jobs: values },

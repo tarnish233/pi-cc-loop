@@ -1,5 +1,10 @@
 # Changelog — pi-cc-loop
 
+## [0.15.1] - 2026-12-08
+
+### Fixed
+- Make empty and single-job `CronList` results expandable in tool cards by summarizing session-only and durable job counts. Keep scheduling and structured tool results unchanged.
+
 ## [0.15.0] - 2026-12-01
 
 ### Fixed
