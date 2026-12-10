@@ -1,5 +1,11 @@
 # Changelog — pi-cc-loop
 
+## [0.15.2] - 2026-12-10
+
+### Changed
+- Require CLI loading, tests, and typechecks against Pi 1.6.0 and npm `latest` before publishing.
+- Add an offline Codemode integration with Monitor and Todo for `on` and `only` modes, including structured list results and model-only wakeups. Loop runtime behavior is unchanged.
+
 ## [0.15.1] - 2026-12-08
 
 ### Fixed

@@ -6,11 +6,16 @@ on:
       tag:
         description: "Tag to publish, for example v0.1.0"
         required: true
-        default: "v0.15.1"
+        default: "v0.15.2"
 
 jobs:
   check:
+    name: Check (Pi ${{ matrix.pi }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pi: ["1.6.0", "latest"]
     permissions:
       contents: read
     steps:
@@ -27,9 +32,32 @@ jobs:
           git clone --depth 1 https://github.com/tarnish233/pi-cc-monitor "${GITHUB_WORKSPACE%/*}/pi-cc-monitor"
           git clone --depth 1 https://github.com/tarnish233/pi-cc-plugins "${GITHUB_WORKSPACE%/*}/pi-cc-plugins"
           git clone --depth 1 https://github.com/tarnish233/pi-cc-compaction "${GITHUB_WORKSPACE%/*}/pi-cc-compaction"
+          git clone --depth 1 https://github.com/tarnish233/pi-cc-todo "${GITHUB_WORKSPACE%/*}/pi-cc-todo"
 
       - name: Install validation dependencies
-        run: npm install --ignore-scripts --no-save --package-lock=false @earendil-works/pi-coding-agent@1.6.0 @earendil-works/pi-ai@1.6.0 @earendil-works/pi-tui@1.6.0
+        env:
+          PI_TARGET: ${{ matrix.pi }}
+        run: |
+          version="$PI_TARGET"
+          if [ "$version" = latest ]; then
+            version="$(npm view @earendil-works/pi-coding-agent@latest version --prefer-online)"
+          fi
+          echo "Validating against Pi $version"
+          npm install --ignore-scripts --no-save --package-lock=false \
+            "@earendil-works/pi-coding-agent@$version" "@earendil-works/pi-ai@$version" "@earendil-works/pi-tui@$version"
+
+      - name: Load the extension in Pi CLI
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          cd "$scratch"
+          # Pi help can exit successfully even if an extension fails to load.
+          if ! PI_CODING_AGENT_DIR="$scratch/agent" PI_OFFLINE=1 PI_TELEMETRY=0 \
+            "$GITHUB_WORKSPACE/node_modules/.bin/pi" --no-extensions --extension "$GITHUB_WORKSPACE/index.ts" --help >cli.log 2>&1 ||
+            grep -qiE 'Failed to load extension|Error loading extension' cli.log; then
+            cat cli.log >&2
+            exit 1
+          fi
 
       - run: npm test
       - run: npm run typecheck

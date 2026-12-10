@@ -266,6 +266,8 @@ Loop/Monitor 的 `render.ts`、`tasks.ts`、`log-tail.ts`、`observation-link.ts
 
 类型检查使用本地 TypeScript 开发依赖，并自动定位本地 peer dependencies 或当前安装的 Pi release；`tsconfig.json` 不再包含个人目录或旧 release 的绝对路径。可用 `PI_AGENT_DIR` 选择隔离的 Pi 安装，用 `PI_TYPESCRIPT_PATH` 指向已有的 `typescript/lib/typescript.js`。
 
+发布前检查同时使用 Pi `1.6.0` 和 npm `latest`。将 `pi-cc-monitor`、`pi-cc-todo` 同级检出后，`node --test tests/codemode-sdk.test.mjs` 会使用离线模型夹具，在真实 Pi 中验证两种 Codemode 模式的工具发现、调用和返回值；缺少同级仓库时跳过该联测。
+
 ### 缓存约束
 
 提示缓存按前缀匹配（工具 → system prompt → 消息），扩展只能往对话末尾追加：
