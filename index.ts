@@ -158,6 +158,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 	let settling = false;
 	let session: ExtensionContext["sessionManager"] | undefined;
 	let resumeTimer: ReturnType<typeof setImmediate> | undefined;
+	let manualCompactionSignal: AbortSignal | undefined;
 	const canDeliver = () => !disposed && !isReloading(session);
 	const isHostIdle = () => {
 		try { return canDeliver() && lastCtx?.isIdle() === true; } catch { return false; }
@@ -1229,11 +1230,15 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		if (outcomes.flush(false)) return { continue: true };
 	});
 	pi.on("session_before_compact", (event) => {
-		if (event.reason === "manual") outcomes.cancelWakeRetry();
+		if (event.reason !== "manual") return;
+		manualCompactionSignal = event.signal;
+		outcomes.cancelIdleWake();
 	});
 	pi.on("session_compact_failed", (event, ctx) => {
 		lastCtx = ctx;
-		if (event.reason === "manual") outcomes.flush(false);
+		if (event.reason !== "manual") return;
+		manualCompactionSignal = undefined;
+		outcomes.flush(false);
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
@@ -1365,16 +1370,22 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 			currentRun = {};
 		} finally {
 			settling = false;
-			outcomes.flush(!event.aborted);
+			// An earlier settled handler can already have started a compaction.
+			// This old run must not consume the new operation's queued facts.
+			if (isHostIdle()) outcomes.flush(!event.aborted);
 		}
 		if (!event.aborted || ctx.isIdle()) scheduler.notifyIdle();
 	});
 
 	/** After a compaction, send the full loop.md tasks again on the next tick. */
-	pi.on("session_compact", async (event, ctx) => {
+	pi.on("session_compact", (event, ctx) => {
 		lastCtx = ctx;
 		loopFile.reset();
-		if (event.reason === "manual") outcomes.flush(false);
+		// Manual and extension-started idle compaction are still busy here and
+		// do not emit agent_settled. A run that starts first uses turn_end instead.
+		if (event.reason !== "manual") return;
+		outcomes.deferWakeUntilIdle(manualCompactionSignal);
+		manualCompactionSignal = undefined;
 	});
 
 	/**
@@ -1396,7 +1407,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 	 * most one conservative full resend.
 	 */
 	pi.on("session_before_tree", async () => {
-		outcomes.cancelWakeRetry();
+		outcomes.cancelIdleWake();
 		loopFile.reset();
 	});
 	pi.on("session_tree", async (_event, ctx) => {
@@ -1467,6 +1478,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", (event, ctx) => {
 		if (disposed) return;
 		disposed = true;
+		manualCompactionSignal = undefined;
 		runtimeGeneration++;
 		scheduler.stop();
 		if (resumeTimer) clearImmediate(resumeTimer);

@@ -1,5 +1,10 @@
 # Changelog — pi-cc-loop
 
+## [0.15.3] - 2026-12-18
+
+### Fixed
+- After a successful manual or idle compaction, deliver queued Loop outcomes with at most one wakeup when Pi becomes idle. An overlapping settlement from an older run can no longer consume those outcomes. Failed or cancelled compaction, including Esc after the summary is saved, records outcomes without requesting a reply; cron and self-paced scheduling are unchanged.
+
 ## [0.15.2] - 2026-12-10
 
 ### Changed

@@ -30,7 +30,7 @@ function writeLoopFile(h, text = TASK) {
 }
 
 /**
- * Pi 1.5.2's actual _prepareRun on a fixture session: compaction runs first,
+ * The installed Pi's _prepareRun on a fixture session: compaction runs first,
  * and handler-returned messages are collected the way the real
  * emitBeforeAgentStart does (the audit's fake collector dropped them).
  */
@@ -41,6 +41,7 @@ function prepareRun(h, { compact = false } = {}) {
 			if (compact) await h.handlers.get("session_compact")({}, h.ctx);
 		},
 		_baseSystemPromptOptions: { selectedTools: [] },
+		_currentBaseSystemPromptOptions() { return this._baseSystemPromptOptions; },
 		_extensionRunner: {
 			emitBeforeAgentStart: async (trigger, options) => {
 				const result = await h.handlers.get("before_agent_start")(trigger, h.ctx);
@@ -86,6 +87,7 @@ function realPrepare(h, { compact = false } = {}) {
 			if (compact) await h.handlers.get("session_compact")({}, h.ctx);
 		},
 		_baseSystemPromptOptions: { selectedTools: [] },
+		_currentBaseSystemPromptOptions() { return this._baseSystemPromptOptions; },
 		_extensionRunner: {
 			emitBeforeAgentStart: (...args) => ExtensionRunner.prototype.emitBeforeAgentStart.call(runner, ...args),
 		},

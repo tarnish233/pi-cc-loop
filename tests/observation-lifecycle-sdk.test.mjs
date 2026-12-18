@@ -40,14 +40,15 @@ function stream(model, content, options, { blocked, during } = {}) {
     }, async result() { return message; },
   };
 }
-async function setup(t, name, withMonitor = false, { monitorFirst = false, scanMs = 600000, beforeReload, lateResources } = {}) {
+async function setup(t, name, withMonitor = false, { monitorFirst = false, scanMs = 600000, beforeReload, beforeSettle, lateResources, compactionFixture } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-observation-sdk-')), cwd = path.join(root, 'project'), agentDir = path.join(root, 'agent');
   fs.mkdirSync(cwd); fs.mkdirSync(agentDir);
   process.env.PI_CODING_AGENT_DIR = agentDir; process.env.PI_CC_CONFIG_FILE = path.join(agentDir, 'fixture-settings.json');
   process.env.PI_LOOP_SCAN_MS = String(scanMs); process.env.PI_LOOP_DURABLE_SYNC_MS = '0';
   const model = { id: 'scripted', name: 'scripted', api: 'openai-completions', provider: 'loop-regression-' + name,
     baseUrl: 'http://127.0.0.1:1', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1024 };
-  const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', compaction: { enabled: false }, retry: { enabled: false } });
+  const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false },
+    compaction: { enabled: false, ...(compactionFixture ? { keepRecentTokens: 1 } : {}) } });
   const modelRuntime = await ModelRuntime.create({ authPath: path.join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
   modelRuntime.registerProvider(model.provider, { api: model.api, baseUrl: model.baseUrl, apiKey: 'offline-fixture', models: [model],
     streamSimple() { throw new Error('Network/provider calls forbidden in SDK regression'); } });
@@ -57,16 +58,18 @@ async function setup(t, name, withMonitor = false, { monitorFirst = false, scanM
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager,
     extensionFactories: [
       pi => { pi.events.on('loop:bind-observation', request => bindings.push(request)); },
-      ...(beforeReload ? [{ name: 'early-reload-fixture', factory(pi) {
-        pi.on('session_shutdown', event => event.reason === 'reload' ? beforeReload() : undefined);
+      ...(beforeReload || beforeSettle ? [{ name: 'early-lifecycle-fixture', factory(pi) {
+        if (beforeReload) pi.on('session_shutdown', event => event.reason === 'reload' ? beforeReload() : undefined);
+        if (beforeSettle) pi.on('agent_settled', beforeSettle);
       } }] : []),
       ...(lateResources ? [pi => {
         pi.on('resources_discover', event => event.reason === 'reload' ? lateResources() : undefined);
       }] : []),
+      ...(compactionFixture ? [compactionFixture] : []),
     ],
-    extensionsOverride: beforeReload ? base => {
-      const early = base.extensions.find(ext => ext.path === '<inline:early-reload-fixture>');
-      assert.ok(early, 'the asynchronous shutdown fixture must run before either package');
+    extensionsOverride: beforeReload || beforeSettle ? base => {
+      const early = base.extensions.find(ext => ext.path === '<inline:early-lifecycle-fixture>');
+      assert.ok(early, 'the fixture hook must run before either package');
       return { ...base, extensions: [early, ...base.extensions.filter(ext => ext !== early)] };
     } : undefined,
     additionalExtensionPaths: paths,
@@ -168,6 +171,172 @@ for (const count of [1, 2]) test(`${count} Loop outcomes at a streamed-text boun
   const firstOutcome = branch.findIndex(entry => entry.type === 'custom_message' && entry.customType === 'pi-cc-loop-outcome');
   assert.ok(independent >= 0 && firstOutcome > independent);
   assert.equal(f.session.isIdle, true); assert.deepEqual(f.errors, []);
+});
+
+for (const scenario of ['success', 'late outcome', 'queued input', 'cancelled']) test(`real SDK manual compaction preserves Loop outcomes: ${scenario}`, async t => {
+  const requests = [], chainIds = [], summary = 'Fixture summary after manual compaction';
+  const cancelled = scenario === 'cancelled', hasQueuedInput = scenario === 'queued input';
+  const f = await setup(t, 'compact-' + scenario.replaceAll(' ', '-'), false, { compactionFixture(pi) {
+    const stopChains = async () => {
+      let panel;
+      pi.events.emit('pi-cc:tasks:probe', { reply: registry => panel = registry.providers.get('loop') });
+      for (const id of chainIds) assert.equal((await panel.stop(id)).stopped, true);
+      assert.equal(outcomeEntries(f.session).length, 0, 'stops queue their outcomes while compaction is busy');
+    };
+    pi.on('session_before_compact', async ({ reason, preparation }, ctx) => {
+      assert.equal(reason, 'manual');
+      assert.equal(ctx.isIdle(), false);
+      if (scenario !== 'late outcome') await stopChains();
+      if (cancelled) return { cancel: true };
+      const { firstKeptEntryId, tokensBefore } = preparation;
+      return { compaction: { summary, firstKeptEntryId, tokensBefore } };
+    });
+    // Inline hooks run after Loop's file extension. Pi still isn't idle and a
+    // late panel action can arrive even when Loop's outbox was initially empty.
+    pi.on('session_compact', async (_event, ctx) => {
+      assert.equal(ctx.isIdle(), false);
+      await new Promise(resolve => setTimeout(resolve, 260));
+      assert.equal(outcomeEntries(f.session).length, 0, 'no handoff before Pi releases compaction');
+      if (scenario === 'late outcome') await stopChains();
+      assert.equal(requests.length, 2, 'nothing starts a model request inside compaction');
+    });
+  } });
+  f.session.agent.streamFunction = async (_model, context, options) => {
+    const index = requests.length; requests.push(structuredClone(context.messages));
+    if (index < 2) return stream(f.model, [callBlock('schedule_wakeup', 'arm-' + index, {
+      delaySeconds: 1200, reason: 'fixture fallback', prompt: 'compaction task ' + index,
+    })], options);
+    return stream(f.model, [{ type: 'text', text: 'acknowledge the stopped loops' }], options);
+  };
+  for (let index = 0; index < 2; index++) await f.session.prompt('Arm compaction task ' + index);
+  chainIds.push(...(await f.call('cron_list', {})).details.jobs.map(job => job.id));
+  assert.equal(chainIds.length, 2);
+  let queuedPrompt;
+  if (hasQueuedInput) f.session.subscribe(event => {
+    if (event.type === 'compaction_end') queuedPrompt = f.session.prompt('Input released after compaction');
+  });
+  if (cancelled) {
+    await assert.rejects(f.session.compact(), /compaction cancelled/i);
+    await new Promise(resolve => setTimeout(resolve, 260));
+    assert.equal(requests.length, 2, 'cancelled compaction records without waking');
+  } else {
+    await f.session.compact();
+    assert.deepEqual(f.errors, []);
+    await queuedPrompt;
+    const expected = hasQueuedInput ? 4 : 3;
+    await until(() => requests.length >= expected && f.session.isIdle);
+    assert.equal(requests.length, expected, 'both outcomes trigger just one request');
+    assert.equal(f.events.filter(type => type === 'agent_start').length, 3, 'queued input uses its existing run');
+    const delivered = JSON.stringify(requests.at(-1));
+    assert.ok(delivered.includes(summary), 'the new request uses the compacted context');
+    // A new SDK run can project custom entries to user-role text before the stream.
+    for (const id of chainIds) assert.ok(delivered.includes(`Loop ${id} stopped (stopped from task panel).`));
+  }
+  assert.deepEqual(outcomeEntries(f.session).map(entry => [entry.details.jobId, entry.details.cause]), chainIds.map(id => [id, 'stopped']));
+  assert.deepEqual((await f.call('cron_list', {})).details.jobs, []);
+  assert.deepEqual(f.errors, []);
+});
+
+test('SDK compaction preserves the waking Monitor owner when quiet output comes last', { skip: !hasMonitor }, async t => {
+  const previous = process.env.PI_MONITOR_ALWAYS_WAKE;
+  process.env.PI_MONITOR_ALWAYS_WAKE = 'off';
+  t.after(() => { if (previous === undefined) delete process.env.PI_MONITOR_ALWAYS_WAKE; else process.env.PI_MONITOR_ALWAYS_WAKE = previous; });
+  const blocked = deferred(), requests = [], watches = [], starts = [];
+  const f = await setup(t, 'compact-wake-owner', true, { compactionFixture(pi) {
+    pi.on('before_agent_start', event => { if (event.messageType === 'custom') starts.push(event.message); });
+    pi.on('session_before_compact', async ({ preparation }) => {
+      for (const watch of watches) {
+        fs.appendFileSync(watch.file, watch.line + '\n');
+        await until(() => fs.existsSync(watch.outputPath) && fs.readFileSync(watch.outputPath, 'utf8').includes(watch.line));
+        // Ensure each reader's live batch has closed, in source-event order.
+        await new Promise(resolve => setTimeout(resolve, 260));
+      }
+      return { compaction: { summary: 'Resume the fixture loops', firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
+    });
+  } });
+  f.session.agent.streamFunction = async (_model, context, options) => {
+    const index = requests.length; requests.push(structuredClone(context.messages));
+    const work = index < 2 ? callBlock('schedule_wakeup', 'arm-' + index, { delaySeconds: 1200, reason: 'fixture', prompt: 'task ' + index })
+      : { type: 'text', text: 'woken by a live event' };
+    return stream(f.model, [work], options, index < 2 ? {} : { blocked });
+  };
+  for (let i = 0; i < 2; i++) await f.session.prompt('Arm task ' + i);
+  const jobs = (await f.call('cron_list', {})).details.jobs;
+  const [a, b] = [jobs.find(job => job.prompt === 'task 0'), jobs.find(job => job.prompt === 'task 1')];
+  for (const [job, output, line] of [[a, 'turn', 'WAKE A'], [b, 'context', 'QUIET B']]) {
+    const file = path.join(f.cwd, output + '.log'); fs.writeFileSync(file, '');
+    const result = await f.call('Monitor', { source: { kind: 'file', stdout: file, from: 'now' }, description: line,
+      persistent: true, loopPrompt: job.prompt, notify: { output } });
+    watches.push({ file, line, ...result.details });
+  }
+  await f.session.compact();
+  await until(() => requests.length >= 3); await blocked.promise;
+  const visible = f.session.sessionManager.getBranch().filter(entry => entry.type === 'custom_message' && entry.customType === 'Monitor' && entry.display);
+  assert.deepEqual(visible.map(entry => [entry.details.monitorId, entry.details.notifyLevel]), [[watches[0].taskId, 'turn'], [watches[1].taskId, 'context']]);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].details.loopObservationGroup, a.id, 'the quiet card must not take over wake ownership');
+  await f.session.abort();
+  assert.deepEqual((await f.call('cron_list', {})).details.jobs.map(job => job.id), [b.id], 'Esc cancels only the waking Loop');
+  assert.deepEqual(f.errors, []);
+});
+
+for (const scenario of ['settlement overlap', 'late Esc', 'late Esc with queued input']) test(`SDK Monitor and Loop keep the compaction delivery boundary: ${scenario}`, { skip: !hasMonitor }, async t => {
+  const overlap = scenario === 'settlement overlap', queued = scenario === 'late Esc with queued input';
+  const requests = [], hold = deferred(), compactFinished = deferred();
+  let armCompaction = false, compactBusy = false, signal, chainId, monitorId;
+  const f = await setup(t, 'compact-mixed-' + scenario.replaceAll(' ', '-').toLowerCase(), true, {
+    async beforeSettle(_event, ctx) {
+      if (!armCompaction) return;
+      armCompaction = false;
+      ctx.compact({ onComplete: compactFinished.resolve, onError: compactFinished.reject });
+      await until(() => compactBusy);
+    },
+    compactionFixture(pi) {
+      pi.on('session_before_compact', async (event) => {
+        signal = event.signal;
+        let providers;
+        pi.events.emit('pi-cc:tasks:probe', { reply: registry => providers = registry.providers });
+        assert.equal((await providers.get('monitor').stop(monitorId)).stopped, true);
+        assert.equal((await providers.get('loop').stop(chainId)).stopped, true);
+        const { firstKeptEntryId, tokensBefore } = event.preparation;
+        return { compaction: { summary: 'Saved fixture summary', firstKeptEntryId, tokensBefore } };
+      });
+      pi.on('session_compact', async () => {
+        if (overlap) { compactBusy = true; await hold.promise; }
+        else { f.session.abortCompaction(); assert.equal(signal.aborted, true); }
+      });
+    },
+  });
+  f.session.agent.streamFunction = async (_model, context, options) => {
+    const index = requests.length; requests.push(structuredClone(context.messages));
+    return stream(f.model, [index === 0 ? callBlock('schedule_wakeup', 'arm', { delaySeconds: 1200, reason: 'fixture', prompt: 'stopped task' })
+      : { type: 'text', text: 'fixture response' }], options);
+  };
+  await f.session.prompt('Arm the fixture'); await f.session.prompt('Add a compaction boundary');
+  chainId = (await f.call('cron_list', {})).details.jobs[0].id;
+  const file = path.join(f.cwd, 'independent.log'); fs.writeFileSync(file, '');
+  monitorId = (await f.call('Monitor', { source: { kind: 'file', stdout: file, from: 'now' }, description: 'independent fixture', persistent: true })).details.taskId;
+  const notices = () => f.session.sessionManager.getBranch().filter(entry => entry.type === 'custom_message' && entry.details?.cause === 'stopped');
+  let queuedPrompt;
+  if (queued) f.session.subscribe(event => {
+    if (event.type === 'compaction_end') queuedPrompt = f.session.prompt('Queued user work after Esc');
+  });
+  if (overlap) {
+    armCompaction = true;
+    try {
+      await f.session.prompt('Settle the old response while the next compaction is active');
+      assert.equal(f.session.isIdle, false);
+      assert.equal(notices().length, 0, 'a stale settlement is not a delivery boundary');
+    } finally { hold.resolve(); await compactFinished.promise; }
+    await until(() => requests.length > 3 && notices().length === 2 && f.session.isIdle);
+  } else {
+    await f.session.compact(); await queuedPrompt;
+    await until(() => notices().length === 2 && f.session.isIdle);
+    assert.equal(requests.length, queued ? 3 : 2, 'Esc does not request another model response');
+    assert.ok(f.session.sessionManager.getBranch().some(entry => entry.type === 'compaction' && entry.summary === 'Saved fixture summary'));
+  }
+  assert.deepEqual(notices().map(entry => entry.customType).sort(), ['Monitor', 'pi-cc-loop-outcome']);
+  assert.deepEqual(f.errors, []);
 });
 
 test('SDK initial bindings and the first wakeup share one stable identity despite rewording', { skip: !hasMonitor }, async t => {

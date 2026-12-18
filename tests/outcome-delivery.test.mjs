@@ -58,7 +58,7 @@ for (const interrupted of [false, true]) test(`a rejected batch wake is retried 
   f.enqueue('earlier'); f.enqueue('last'); f.state.idle = true;
   assert.equal(f.delivery.flush(true), true);
   assert.deepEqual(attempts, [['earlier', false], ['last', true]]);
-  if (interrupted) f.delivery.cancelWakeRetry();
+  if (interrupted) f.delivery.cancelIdleWake();
   await waitForEmpty(f);
   assert.deepEqual(attempts, [['earlier', false], ['last', true], ['last', !interrupted]]);
   assert.equal(f.sent.length, 2, 'the earlier message is never re-sent');
@@ -86,10 +86,17 @@ test('a failed/cancelled navigation recovering idle stores facts without restart
   assert.equal(f.delivery.size, 0); assert.equal(f.sent.length, 1); assert.equal(f.sent[0].options.triggerTurn, false);
 });
 
+test('a superseded deferred wake falls back to context-only', async t => {
+  const f = fixture(t); f.delivery.deferWakeUntilIdle(); f.enqueue('retained');
+  f.delivery.cancelIdleWake(); f.state.idle = true;
+  await waitForEmpty(f);
+  assert.deepEqual(f.sent.map(item => item.options.triggerTurn), [false]);
+});
+
 test('shutdown discards pending wakeups and every late path is a no-op', t => {
-  const f = fixture(t); f.enqueue('pending'); f.delivery.dispose();
+  const f = fixture(t); f.enqueue('pending'); f.delivery.deferWakeUntilIdle(); f.delivery.dispose();
   f.state.idle = true; f.pi.sendMessage = () => { throw new Error('stale API'); };
-  assert.equal(f.delivery.flush(true), false); f.enqueue('late');
+  assert.equal(f.delivery.flush(true), false); f.enqueue('late'); f.delivery.deferWakeUntilIdle();
   assert.equal(f.delivery.size, 0); assert.equal(f.delivery.timer, undefined); assert.deepEqual(f.sent, []);
 });
 
