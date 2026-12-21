@@ -1,5 +1,10 @@
 # Changelog — pi-cc-loop
 
+## [0.15.4] - 2026-12-21
+
+### Changed
+- Slim `cron_create`, `cron_delete`, `cron_list`, and `schedule_wakeup` tool descriptions and parameter schemas (~59% smaller catalog footprint) while preserving all scheduling, expiry, standalone-wakeup, and prompt-cache invariants with automated prompt size guardrails.
+
 ## [0.15.3] - 2026-12-18
 
 ### Fixed
