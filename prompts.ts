@@ -175,57 +175,20 @@ export function missedJobsMessage(lines: string[]): string {
 
 // ---------------------------------------------------------------- tools
 
-export const CRON_CREATE_DESCRIPTION = `Schedule a prompt to be enqueued at a future time. Use for both recurring schedules and one-shot reminders.
-Uses standard 5-field cron in the user's local timezone: minute hour day-of-month month day-of-week. "0 9 * * *" means 9am local \u2014 no timezone conversion needed.
-
-## One-shot tasks (recurring: false)
-For "remind me at X" or "at <time>, do Y" requests \u2014 fire once then auto-delete.
-Pin minute/hour/day-of-month/month to specific values:
-  "remind me at 2:30pm today to check the deploy" \u2192 cron: "30 14 <today_dom> <today_month> *", recurring: false
-  "tomorrow morning, run the smoke test" \u2192 cron: "57 8 <tomorrow_dom> <tomorrow_month> *", recurring: false
-
-## Recurring jobs (recurring: true, the default)
-For "every N minutes" / "every hour" / "weekdays at 9am" requests:
-  "*/5 * * * *" (every 5 min), "7 * * * *" (hourly, offset from :00), "0 9 * * 1-5" (weekdays at 9am sharp local)
-
-## Avoid the :00 and :30 minute marks when the task allows it
-When the user's request is approximate, pick a minute that is NOT 0 or 30:
-  "every morning around 9" \u2192 "57 8 * * *" or "3 9 * * *" (not "0 9 * * *")
-  "hourly" \u2192 "7 * * * *" (not "0 * * * *")
-  "in an hour or so, remind me to..." \u2192 pick whatever minute you land on, don't round
-Only use minute 0 or 30 when the user names that exact time and clearly means it ("at 9:00 sharp", "at half past").
-
-## Durability
-By default (durable: false) the job belongs to this Pi session: /reload keeps its schedule, and resuming the session restores eligible cron jobs. Pass durable: true to write it to .pi/scheduled_tasks.json so it survives restarts; one Pi session per project runs the durable jobs. Only use durable: true when the user explicitly asks for the task to persist ("keep doing this every day", "set this up permanently").
-
-## Not for live watching
-cron_create re-runs a prompt at fixed wall-clock intervals. To watch an existing file, external job status or WebSocket and be told when something changes, use the observation-only Monitor tool when available \u2014 it streams events; cron polls on a schedule. Submit business background work through a native external runner, not Monitor. Stopping a loop or its observation does not cancel the external job.
-
-## Runtime behavior
-Jobs only fire while the agent is idle (not mid-turn). The scheduler shifts each job by a fixed per-job offset on top of whatever you pick: a recurring job runs up to half its period late (max 30 min), a "*/5 * * * *" job keeps its 5 minute cadence, late by that offset rather than early, and a one-shot job landing on :00 or :30 runs up to 90 s early. The result of this tool and of cron_list gives each job's actual next run time: when you tell the user when a job will run, give that time, not the minute in the cron expression.
-Recurring jobs auto-expire after 7 days by default \u2014 they fire one final time, then are deleted. The extension can change or disable this limit. Tell the user the actual expiry policy reported by this tool when scheduling recurring jobs.
-Returns a job ID you can pass to cron_delete.
-Ending, failing or stopping a job always wakes the model. There is no parameter to disable that.`;
+export const CRON_CREATE_DESCRIPTION = `Schedule a prompt with a 5-field local-time cron expression (no timezone conversion).
+- \`recurring: true\` (default) repeats until cancelled or auto-expired; \`recurring: false\` fires once at a pinned date/time then auto-deletes.
+- For approximate times, pick a minute that is NOT 0 or 30 (e.g. "7 * * * *" for hourly); use :00/:30 only when requested explicitly.
+- Session-only by default; pass \`durable: true\` (\`.pi/scheduled_tasks.json\`) only when asked to persist across restarts.
+- Prefer the observation-only \`Monitor\` tool over cron polling for watching live files, external jobs, or WebSockets.
+- Jobs fire only when idle. Tell the user the actual next run time and expiry policy from the tool result, not the raw cron minute.`;
 
 export const CRON_DELETE_DESCRIPTION =
-	"Cancel a scheduled prompt or end a self-paced /loop by id. Remove it from .pi/scheduled_tasks.json or this session. Ending a self-paced loop also stops its bound observations. It does not cancel independent external-runner business jobs.";
+	"Cancel a scheduled prompt or self-paced /loop by id. Ending a self-paced loop also stops its bound observations; it does not cancel independent external-runner business jobs.";
 
 export const CRON_LIST_DESCRIPTION =
-	"List the scheduled jobs, both durable (.pi/scheduled_tasks.json) and session-only, with their ids, schedules, actual next run times and prompts.";
+	"List session-only and durable scheduled jobs with ids, schedules, actual next run times and prompts.";
 
-export const SCHEDULE_WAKEUP_DESCRIPTION = `Schedule the next iteration of a self-paced /loop. To continue, pass \`delaySeconds\` (60-3600), a one-sentence \`reason\`, and the same /loop prompt verbatim via \`prompt\`. For a bare /loop, pass the literal sentinel "${LOOP_FILE_SENTINEL}": it expands at fire time to the current loop.md tasks, or the built-in maintenance pass when absent.
-
-Call directly as the last and only tool call in that assistant response, never through codemode or in a batch. Finish Monitor and other tools in earlier responses and write your update first: the turn ends as soon as it returns. To end the current self-paced loop, call it with \`stop: true\` alone and explain the outcome; stopping does not force the turn to end. For a \`/loop stop <id>\` request, use \`cron_delete\` instead: it cancels either kind by id.
-
-## Picking delaySeconds
-Do not poll work Pi/Monitor will report: schedule a ${EVENT_FALLBACK_RANGE}s fallback so the loop survives if no event arrives. Use the same default for idle ticks. For external state nothing reports, match its rate of change and commit instead of stacking short waits. The runtime clamps to [60, 3600].
-
-## Only for self-paced loops
-A /loop with an interval is a cron job: it fires itself, and calling this from its tick would run the prompt twice. Cancel that kind with \`cron_delete\`.
-
-## The reason field
-One short sentence on what you chose and why, shown to the user: "watching CI run" beats "waiting".
-Ending, failing or stopping this loop always wakes the model. There is no parameter to disable that.`;
+export const SCHEDULE_WAKEUP_DESCRIPTION = `Schedule the next tick of a self-paced /loop, or end it with \`stop: true\` alone. Only for self-paced loops — never fixed-interval cron (cancel those with \`cron_delete\`). Call directly as the last and only tool call in that assistant response, never through codemode or in a batch; the turn ends as soon as it returns. Follow the active /loop instructions for \`delaySeconds\` and verbatim \`prompt\` (literal "${LOOP_FILE_SENTINEL}" for bare /loop).`;
 
 export const CRON_CREATE_SNIPPET = "Schedule a prompt on a 5-field cron expression, recurring or one-shot";
 export const CRON_DELETE_SNIPPET = "Cancel a scheduled job or a self-paced /loop by id";

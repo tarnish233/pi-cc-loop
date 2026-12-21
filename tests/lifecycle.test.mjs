@@ -627,19 +627,27 @@ test("the stopped-prompt memory is capped", async () => {
 
 // ------------------------------------------------------------------ prompts
 
-test("the tool descriptions carry Claude Code's guidance", async () => {
+test("the tool descriptions keep core contracts within a minimalist Pi budget", async () => {
 	const h = await start(makeHarness());
 	const describe = (name) => h.tools.get(name).description;
-	for (const phrase of ["half its period late", "5 minute cadence", "90 s early", "fire one final time", "NOT 0 or 30", "Monitor tool"]) {
+	for (const phrase of ["5-field local-time cron", "NOT 0 or 30", "Monitor` tool", "actual next run time"]) {
 		assert.ok(describe("cron_create").includes(phrase), `cron_create: ${phrase}`);
 	}
-	for (const phrase of ["Only for self-paced loops", "1200-1800s", "<<loop.md>>", "the turn ends as soon as it returns"]) {
+	for (const phrase of ["Only for self-paced loops", "<<loop.md>>", "the turn ends as soon as it returns"]) {
 		assert.ok(describe("schedule_wakeup").includes(phrase), `schedule_wakeup: ${phrase}`);
 	}
 	for (const name of ["cron_create", "cron_delete", "cron_list", "schedule_wakeup"]) {
 		assert.ok(h.tools.get(name).promptSnippet, `${name} has a prompt snippet`);
 	}
 	assert.equal(h.tools.get("cron_create").parameters.properties.maxFires.type, "integer");
+	const sizeOf = (name) => {
+		const t = h.tools.get(name);
+		return JSON.stringify({ name, description: t.description, parameters: t.parameters }).length;
+	};
+	assert.ok(sizeOf("cron_create") <= 1400, `cron_create too large: ${sizeOf("cron_create")} chars`);
+	assert.ok(sizeOf("schedule_wakeup") <= 1050, `schedule_wakeup too large: ${sizeOf("schedule_wakeup")} chars`);
+	const total = ["cron_create", "cron_delete", "cron_list", "schedule_wakeup"].reduce((sum, n) => sum + sizeOf(n), 0);
+	assert.ok(total <= 3100, `loop tool catalog too large: ${total} chars`);
 });
 
 test("reworded wakeups in one identified run keep one activity, and Esc cancels it", async () => {

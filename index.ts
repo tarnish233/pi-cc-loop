@@ -796,29 +796,11 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		description: CRON_CREATE_DESCRIPTION,
 		promptSnippet: CRON_CREATE_SNIPPET,
 		parameters: Type.Object({
-			cron: Type.String({
-				description:
-					'Standard 5-field cron expression in local time: "M H DoM Mon DoW" (e.g. "*/5 * * * *" = every 5 minutes).',
-			}),
-			prompt: Type.String({ description: "The prompt to enqueue at each fire time." }),
-			recurring: Type.Optional(
-				Type.Boolean({
-					description:
-						"true (default) = fire on every cron match until deleted or past the configured age limit (7 days by default). false = fire once at the next match, then auto-delete.",
-				}),
-			),
-			durable: Type.Optional(
-				Type.Boolean({
-					description:
-						"true = persist to .pi/scheduled_tasks.json and survive restarts. false (default) = this session only. Use true only when the user asks the task to survive across sessions.",
-				}),
-			),
-			maxFires: Type.Optional(
-				Type.Integer({
-					minimum: 1,
-					description: "Stop the job after this many fires. Claude Code has no such cap; it is an addition here.",
-				}),
-			),
+			cron: Type.String({ description: '5-field local-time cron: "M H DoM Mon DoW".' }),
+			prompt: Type.String({ description: "Prompt to enqueue at each fire time." }),
+			recurring: Type.Optional(Type.Boolean({ description: "true (default) repeats; false fires once then deletes." })),
+			durable: Type.Optional(Type.Boolean({ description: "true persists across restarts; false (default) session-only." })),
+			maxFires: Type.Optional(Type.Integer({ minimum: 1, description: "Optional max fire count." })),
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		// What a codemode script gets: values, not the text (Pi sends the shape, not this).
@@ -910,7 +892,7 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		description: CRON_DELETE_DESCRIPTION,
 		promptSnippet: CRON_DELETE_SNIPPET,
 		parameters: Type.Object({
-			id: Type.String({ description: "The job id returned by cron_create, or the id of a self-paced loop." }),
+			id: Type.String({ description: "Job or self-paced loop id." }),
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 		outputSchema: Type.Object({ cancelled: Type.Boolean(), id: Type.String() }),
@@ -1002,27 +984,10 @@ export default function piCcLoopExtension(pi: ExtensionAPI): void {
 		description: SCHEDULE_WAKEUP_DESCRIPTION,
 		promptSnippet: SCHEDULE_WAKEUP_SNIPPET,
 		parameters: Type.Object({
-			delaySeconds: Type.Optional(
-				Type.Number({
-					description: "Seconds from now to wake up. Clamped to [60, 3600] by the runtime. Required unless stop is true.",
-				}),
-			),
-			reason: Type.Optional(
-				Type.String({
-					description:
-						"One short sentence explaining the chosen delay. Shown to the user, so be specific. Required unless stop is true.",
-				}),
-			),
-			prompt: Type.Optional(
-				Type.String({
-					description: `The /loop input to fire on wake-up, verbatim, so the next firing repeats the task. For a bare /loop pass the literal sentinel "${LOOP_FILE_SENTINEL}".`,
-				}),
-			),
-			stop: Type.Optional(
-				Type.Boolean({
-					description: "Set to true to end the self-paced loop immediately. Omit every other field.",
-				}),
-			),
+			delaySeconds: Type.Optional(Type.Number({ description: "Seconds until next tick (clamped 60-3600); required unless stop=true." })),
+			reason: Type.Optional(Type.String({ description: "Short user-visible reason; required unless stop=true." })),
+			prompt: Type.Optional(Type.String({ description: `Verbatim /loop prompt (or "${LOOP_FILE_SENTINEL}" for bare /loop).` })),
+			stop: Type.Optional(Type.Boolean({ description: "true alone ends the current self-paced loop." })),
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		// Every return is one of these shapes: a stop, a suppression, an age-out, or a schedule.

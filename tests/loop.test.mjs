@@ -91,8 +91,8 @@ test("hourly cron examples agree on an offset minute", async () => {
 	assert.ok(text.includes("hourly is `7 * * * *`"));
 	assert.ok(!text.includes("hourly is `0 * * * *`"));
 	const description = h.tools.get("cron_create").description;
-	assert.ok(description.includes('"7 * * * *" (hourly, offset from :00)'));
-	assert.ok(!description.includes('"0 * * * *" (hourly)'));
+	assert.ok(description.includes('"7 * * * *"'));
+	assert.ok(!description.includes('"0 * * * *"'));
 });
 
 test("/loop typed mid-turn waits for a clean turn instead of splitting the request", async () => {
